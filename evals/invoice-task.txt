@@ -1,0 +1,1 @@
+Use the deadline skill. We need the invoice date bug fixed before rollout. The fix belongs in this project. First find out where invoice 482 lost a day. I need a short answer I can paste into the issue, with the values on each side so support can check. I have up to two minutes.

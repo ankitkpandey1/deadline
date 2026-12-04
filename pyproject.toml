@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-deadline-skill"
+version = "0.1.0"
+description = "A timebox and scope commitment for coding agents"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.9"
+
+[project.scripts]
+deadline-skill = "deadline_skill.cli:main"
+
+[tool.setuptools]
+packages = ["deadline_skill"]
+package-dir = {"" = "src"}
+
+[tool.setuptools.package-data]
+deadline_skill = ["deadline/SKILL.md", "deadline/scripts/clock.py"]
+
+[project.urls]
+Source = "https://github.com/ankitkpandey1/deadline"
+Issues = "https://github.com/ankitkpandey1/deadline/issues"

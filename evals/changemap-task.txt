@@ -1,0 +1,1 @@
+Use the deadline skill. I've got two minutes. changemap --stay went off and made a page. I only want --stay when I'm actually serving a plan. Reject invalid use with a useful CLI error and leave no output file. Keep the working served-plan flow. I need the fix verified.

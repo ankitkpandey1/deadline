@@ -1,0 +1,1 @@
+Receipt date migration proposal. Move accounts to an explicit billing timezone, backfill legacy invoices, and update CSV formatting and importer validation. Acceptance for the eventual rollout should cover both positive and negative timezone offsets. The billing timezone decision is pending.
