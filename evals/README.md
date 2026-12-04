@@ -112,13 +112,19 @@ In the first skilled batch all three agents declared no files, then ran `widen` 
 - With the skill folder deleted and its hooks still registered, a session ran a shell command normally: the hook commands do nothing when the script is gone.
 - The final build delivered the receipts task (8/8, 22.6 seconds) and the diagnosis task with no file changed (22.2 seconds).
 
-**Codex.** A live run was tried again and stopped at the account's usage limit. The hook contract was compared with the Codex hooks documentation instead, read through a summary of the page and not line by line. On that reading the file location and shape, the deny output and the stop block match, and Codex has no `PostToolUseFailure` event, so the installer no longer registers one there. Whether Codex passes added context to the model after a tool call was not confirmed. None of this replaces a live run.
+**Codex.** Once the account's usage limit reset, the 60-second request ran on Codex CLI 0.174.0 (model `gpt-6.2-sol`).
+
+- With the hooks in the project's `.codex/hooks.json`, two runs fired no hook at all, and a hook that only logged its input confirmed it. The agent still followed the skill and reported incomplete, but nothing enforced it.
+- With the same hooks in the user-level `hooks.json`, the hooks fired. The model received “37s left ... Phase: build” and “7s left ... Phase: deliver ... tool calls are closed” after its tool calls, recorded `incomplete` at 52 seconds, and the stop hook closed the deadline at 59.9 seconds, on time.
+- No call was refused in that run, so the deny path on Codex is still covered by unit tests only. Why the project-level file is skipped in `codex exec` is not established.
+
+Before the reset, the hook contract was compared with the Codex hooks documentation instead, read through a summary of the page and not line by line. On that reading the file location and shape, the deny output and the stop block match, and Codex has no `PostToolUseFailure` event, so the installer no longer registers one there. Whether Codex passes added context to the model after a tool call was not confirmed. None of this replaces a live run.
 
 The skill's own ten-minute restatement of the commitment was seen live in the session that built this.
 
 A further run showed that Claude Code reports a finished background job through the same event as a user message. The clock ignores those, so a job reporting in neither unlocks an extension nor ends an expired deadline.
 
-A Codex run of the enforced clock was attempted and stopped at the account's usage limit before the first model turn. The Codex hooks, the restatement after a compaction, the turn-ending stop past the cutoff and the notes shown to the user when a deadline closes are covered by `tests/test_deadline.py` only.
+A Codex run of the enforced clock was attempted and stopped at the account's usage limit before the first model turn. Refusals on Codex, the restatement after a compaction, the turn-ending stop past the cutoff and the notes shown to the user when a deadline closes are covered by `tests/test_deadline.py` only.
 
 ## Reproduce the cases
 

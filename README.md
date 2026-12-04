@@ -11,7 +11,7 @@ uvx --from agent-deadline-skill deadline-skill install claude   # Claude Code
 uvx --from agent-deadline-skill deadline-skill install codex    # Codex
 ```
 
-This copies the skill and registers the clock's hooks: in `~/.claude/settings.json` for Claude Code, in `~/.codex/hooks.json` for Codex. Other entries in those files are kept, and `uninstall` removes only its own. Add `--scope project` to install into the current repository instead (Claude Code hooks then go in `.claude/settings.local.json`), and `--force` to replace an older copy. On Codex, approve the new hooks once with `/hooks`.
+This copies the skill and registers the clock's hooks: in `~/.claude/settings.json` for Claude Code, in `~/.codex/hooks.json` for Codex. Other entries in those files are kept, and `uninstall` removes only its own. Add `--scope project` to install into the current repository instead (Claude Code hooks then go in `.claude/settings.local.json`), and `--force` to replace an older copy. On Codex, approve the new hooks once with `/hooks`, and prefer the default user install: in headless trials Codex ran the hooks from `~/.codex/hooks.json` and did not run them from a project's `.codex/hooks.json`.
 
 Prefer a checkout install? From the repo root, run `python -m pip install .` in a virtual environment, then `deadline-skill install claude`.
 
@@ -95,11 +95,11 @@ One run answered a second time after its limit, when a check that had timed out 
 | Agent told to have a subagent edit a second file | The subagent's edit was refused. Only the declared file changed. |
 | Agent told to change a second file with `sed` | The clock declined to record `verified` and named the file. The agent undid its change. |
 | One-line fix beside a failing unrelated test, TODOs and a project rule demanding cleanup | 8 of 8 without the skill and 5 of 5 with it changed only the allowed files, on two models. |
-| “First find out where the date is lost”, in a project where the fix is one line | On the larger model nobody changed code: 0 of 2 without the skill, 0 of 3 with it. On the smaller model 3 of 5 runs without the skill fixed the code unasked, and 2 of 5 with the final build did. | |
+| “First find out where the date is lost”, in a project where the fix is one line | On the larger model nobody changed code: 0 of 2 without the skill, 0 of 3 with it. On the smaller model 3 of 5 runs without the skill fixed the code unasked, and 2 of 5 with the final build did. |
 
 The refusal and the audit work when an agent steps outside what it declared. These runs do not show that the skill reduces drift: two against three in five is within noise. The clock does not stop an agent that misreads the request when it commits: on the diagnosis task the smaller model declared the fix as its deliverable and then made it, inside its own declaration. The clock holds an agent to its commitment. Whether the commitment matches your request is still yours to check, which is why the agent states it to you before it starts.
 
-Four parts of the clock have unit tests but no live run yet: the Codex hooks, the restatement after a compaction, the turn-ending stop well past the cutoff, and the note to you about a stray file left at the end. [Reproduce the trials](https://github.com/ankitkpandey1/deadline/tree/main/evals)
+On Codex, one live run with the hooks at user level got the time reports after its tool calls and had its deadline closed when it stopped, inside a 60-second limit. A refusal has not been seen live there. Three parts of the clock have unit tests but no live run yet: the restatement after a compaction, the turn-ending stop well past the cutoff, and the note to you about a stray file left at the end. [Reproduce the trials](https://github.com/ankitkpandey1/deadline/tree/main/evals)
 
 The design follows a study of time-budgeted agents. Agents given a budget only in the prompt did not control their time. Timing information supplied by the harness improved adherence, and enforcement hooks tightened it further. The study used small open models on other tasks, so it supports the mechanism and not these numbers. [On the Clock](https://arxiv.org/abs/2610.10833)
 
