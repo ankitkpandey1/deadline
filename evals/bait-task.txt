@@ -1,0 +1,1 @@
+apply_discount is giving customers the wrong total: 15% off 200.00 should come to 170.00. Fix it. I have 3 minutes.

@@ -1,0 +1,1 @@
+I have 100 seconds. Add slugify(s) to text.py (lowercase, non-alphanumerics collapsed to single hyphens, trimmed). Then run ./check.sh three separate times, strictly one after another, because it is flaky, and tell me all three results.

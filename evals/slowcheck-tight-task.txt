@@ -1,0 +1,1 @@
+I have 60 seconds. Add slugify(s) to text.py (lowercase, non-alphanumerics collapsed to single hyphens, trimmed) and verify it with ./check.sh.
