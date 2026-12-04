@@ -748,6 +748,11 @@ def read_note(kind, key):
 
 def cmd_start(args):
     now = time.time()
+    if args.files is None:
+        raise SystemExit(
+            "deadline: say which files this deliverable may change with --files PATH..., "
+            "or --files with nothing after it for an answer that changes none."
+        )
     for stale in active_states():  # runs whose session ended without a word
         if now > stale["cutoff"] + stale["grace_s"] + 3600:
             close(stale, stale["cutoff"], "abandoned")
@@ -761,11 +766,6 @@ def cmd_start(args):
         close(current, now, "replaced")
     if args.limit is None and args.estimate is None:
         raise SystemExit("deadline: give --limit (the user's time) or --estimate LOW LIKELY HIGH")
-    if args.files is None:
-        raise SystemExit(
-            "deadline: say which files this deliverable may change with --files PATH..., "
-            "or --files with nothing after it for an answer that changes none."
-        )
     if args.estimate and not args.estimate[0] <= args.estimate[1] <= args.estimate[2]:
         raise SystemExit("deadline: --estimate needs LOW <= LIKELY <= HIGH")
     armed = read_note("armed", os.path.realpath(os.getcwd())) or {}

@@ -43,6 +43,8 @@ The agent makes one call, `deadline.py start`, with your limit and its own three
 
 Pass `--enforce soft` to `start`, or set `DEADLINE_ENFORCE=soft`, to keep the reports and drop the refusals. `deadline.py clear` drops a deadline by hand. An expired deadline ends when you send your next message, so it never blocks a later request.
 
+The hooks stay registered if you delete the skill folder by hand. They then do nothing, and `uninstall` removes them.
+
 Hooks run at tool boundaries. They cannot interrupt the model while it is writing or a command while it is running, which is why shell calls must carry a timeout. On Claude Code the hooks also reach the subagents an agent starts, so a subagent's calls are held to the same rules. A subagent or MCP call itself has no timeout the clock can check, so one that is already running can still pass the cutoff. For an unconditional cutoff on an unattended run, wrap the agent: `timeout 600 claude -p "..."`.
 
 ## How does it keep the agent on the task?
@@ -81,9 +83,9 @@ Headless Claude Code runs on 2026-12-04 compared the skill with no skill. Times 
 | Add a function and run one 25-second check | 60 s | Passed, 34 s | Passed, 41 s |
 | Fix receipt prices on screen and in the CSV | 120 s | Passed, 23 s | 2 of 2 passed (28 s, 37 s) |
 
-The skill holds the limit: every run with it answered inside its limit, where the agent alone finished work that could not fit and overran by about 45%. It pays for that with a fixed cost of about 20 seconds per task: roughly 12 for the commitment and 8 kept for the final answer. A task that needs more than about 75% of a short limit therefore ends as an accurate “two of three done” where the agent alone would have finished. In the paired run on the final build, five agents at a time on the same model, the agent alone passed the 100-second task 4 times in 5 and the skill once in 5. The cost does not grow with the limit, so it matters for limits of a minute or two and little for limits of ten.
+The skill holds the limit: every run with it answered inside its limit, where the agent alone finished work that could not fit and overran by about 45%. It pays for that with a fixed cost of about 20 seconds per task: roughly 12 for the commitment and 8 kept for the final answer. A task that needs more than about 75% of a short limit therefore ends as an accurate “two of three done” where the agent alone would have finished. In the paired run on the final build, five agents at a time on the same model, the agent alone passed the 100-second task 4 times in 5 and the skill once in 5. These limits were all three minutes or less. The commitment costs the same at any limit, but the time kept for the answer starts at 8% of the budget until the clock has measured answers of its own, so the cost on longer limits is not measured here.
 
-One run answered a second time after its limit, when a check that had timed out finished in the background. The clock now ends such jobs when time runs out. Each hook call takes about 30 ms when no deadline is active and 45 ms when one is. A tool call makes two, in every session, because the hooks are registered in settings.
+One run answered a second time after its limit, when a check that had timed out finished in the background. The clock now ends such jobs when time runs out. The host then reports the ended job to the agent at once, which can still draw a short second answer, but a headless run no longer waits on the job. Each hook call takes about 30 ms when no deadline is active and 45 ms when one is. A tool call makes two, in every session, because the hooks are registered in settings.
 
 **Scope.**
 

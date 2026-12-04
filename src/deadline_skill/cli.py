@@ -29,8 +29,11 @@ def roots(host, scope, project):
 
 
 def hook_command(script, event, host):
-    # -S skips site-packages: the clock needs only the standard library, and this halves its start-up
-    return f"python3 -S {shlex.quote(str(script))} hook {event} --host {host}"
+    # The hooks live in settings and can outlive the skill folder. A missing script would make python exit 2,
+    # which a host reads as "block this", so the command does nothing when the script is gone.
+    # -S skips site-packages: the clock needs only the standard library, and this halves its start-up.
+    path = shlex.quote(str(script))
+    return f"test -f {path} || exit 0; python3 -S {path} hook {event} --host {host}"
 
 
 def claude_frontmatter(script):

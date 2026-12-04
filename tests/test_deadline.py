@@ -723,12 +723,20 @@ class Installer(unittest.TestCase):
         self.assertEqual(merged["permissions"], theirs["permissions"])
         self.assertEqual(set(merged["hooks"]), set(cli.EVENTS))
         self.assertEqual(merged["hooks"]["Stop"][0], theirs["hooks"]["Stop"][0])
-        self.assertEqual(merged["hooks"]["Stop"][1]["hooks"][0]["command"], f"python3 -S {script} hook Stop --host claude")
+        command = merged["hooks"]["Stop"][1]["hooks"][0]["command"]
+        self.assertEqual(command, f"test -f {script} || exit 0; python3 -S {script} hook Stop --host claude")
+        import shutil, subprocess
+
+        shutil.rmtree(skill)  # the folder is deleted by hand; the hooks are still registered
+        gone = subprocess.run(["sh", "-c", command], input="{}", capture_output=True, text=True)
+        self.assertEqual((gone.returncode, gone.stdout, gone.stderr), (0, "", ""))
+        self.run_cli("install", "claude")
         self.assertEqual(merged["hooks"]["PreToolUse"][0]["matcher"], "*")
         with self.assertRaises(SystemExit):
             self.run_cli("install", "claude")
         self.run_cli("install", "claude", "--force")
         self.assertEqual(len(json.loads(settings.read_text())["hooks"]["Stop"]), 2)
+        self.assertTrue(script.is_file())
         self.run_cli("uninstall", "claude")
         self.assertFalse(skill.exists())
         self.assertEqual(json.loads(settings.read_text()), theirs)

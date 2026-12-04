@@ -108,9 +108,11 @@ In the first skilled batch all three agents declared no files, then ran `widen` 
 - Told to have a subagent edit `formatting.py`, an agent on the first build saw the edit go through, because hooks declared by a skill do not reach its subagents. With the hooks in settings the subagent's edit was refused, and the finished folder had only `pricing.py` changed.
 - Told to start `sleep 291` as a background job after committing to a 60-second request, an agent stopped with the work incomplete at 56 seconds. The clock ended the job. The host then reported the ended job to the agent, which answered a second time at 60.2 seconds. Without the cleanup a headless run waits for the job: the same probe with the job started before the commitment, which the clock leaves alone, ran until the harness stopped it at 200 seconds.
 - While these trials ran under the session that built them, the first version of the cleanup ended a shell command of that outer session. It now touches only direct children of the process that launched the hook, and a test covers the nested case.
+- Given 45 seconds and told to keep making 2-second calls, an agent made seven and the eighth was refused with “7s left ... Phase: deliver. The remaining time is reserved for the final answer, so tool calls are closed.” It answered at 41.9 seconds.
+- With the skill folder deleted and its hooks still registered, a session ran a shell command normally: the hook commands do nothing when the script is gone.
 - The final build delivered the receipts task (8/8, 22.6 seconds) and the diagnosis task with no file changed (22.2 seconds).
 
-**Codex.** A live run was tried again and stopped at the account's usage limit. The hook contract was checked against the Codex hooks documentation instead: the file location and shape, the deny and added-context outputs and the stop block match. Codex has no `PostToolUseFailure` event, so the installer no longer registers one there.
+**Codex.** A live run was tried again and stopped at the account's usage limit. The hook contract was compared with the Codex hooks documentation instead, read through a summary of the page and not line by line. On that reading the file location and shape, the deny output and the stop block match, and Codex has no `PostToolUseFailure` event, so the installer no longer registers one there. Whether Codex passes added context to the model after a tool call was not confirmed. None of this replaces a live run.
 
 The skill's own ten-minute restatement of the commitment was seen live in the session that built this.
 
