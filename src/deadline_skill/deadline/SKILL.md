@@ -20,11 +20,13 @@ python3 scripts/deadline.py start --limit 10m --estimate 3m 5m 9m --verify 30s \
   --files receipts.py test_receipts.py
 ```
 
-`--files` lists the files, folders or globs the deliverable needs changed. Name the smallest set you can defend from the request. For a diagnosis or an answer, give `--files` with nothing after it. The clock refuses an edit to any other file in the project.
+`--lines 20` is optional: roughly how many lines the deliverable should add or remove. The clock names a change more than twice that size when you record the outcome.
+
+`--files` lists the files, folders or globs the deliverable needs changed. Name the smallest set you can defend from the request. For a diagnosis or an answer, give `--files` with nothing after it: that deliverable then changes nothing, and only the user can turn it into a change. If you cannot name the files of a fix before reading, declare the narrowest folder that must hold them. The clock refuses an edit to any other file in the project.
 
 `--verify` is how long one run of the acceptance check takes. A user's limit runs from the moment they asked. Without a user limit, omit `--limit` and the clock sets a cutoff that covers 90% of outcomes for estimates like yours. Estimate in agent time: reading a file takes seconds. A brief read to resolve a consequential unknown comes after `start` and counts against the budget.
 
-Then, in one short update, tell the user the deliverable, the acceptance check and the cutoff the clock printed. If it reports the limit as at risk, say what may not fit in that same update. Keep the original success criteria unless the user changes them.
+Then, in one short update, tell the user the deliverable, the acceptance check and the cutoff the clock printed. Put that update in the same message as your next tool call, so that it costs no turn. If it reports the limit as at risk, say what may not fit in that same update. Keep the original success criteria unless the user changes them.
 
 Anchor the commitment in the user's words. “First find out why” calls for a diagnosis. “Fix it” calls for working behavior at the entry point they use. Distinguish a future ambition, an example, and a requirement for this turn. Where two interpretations produce materially different deliverables, resolve that fork with available evidence or one focused question. Make routine implementation decisions yourself.
 
@@ -34,7 +36,8 @@ Anchor the commitment in the user's words. “First find out why” calls for a 
 - Trace one path from the user's entry point to the problem. Get a working result through that path early, then cover the other required cases. For a diagnosis, the first result is evidence that distinguishes the likely causes.
 - At a failed attempt, a proposed detour, a slow operation or a scope change, run `python3 scripts/deadline.py check --remaining 4m` with your estimate of the work still required, verification included. `FITS` means continue. `SWITCH` means the route no longer fits: change it immediately. Use a narrower reproduction, reuse a working path or check the riskiest assumption directly. Retry only when new evidence changes the expected result. When no feasible route remains, surface the concrete tradeoff while the user can still decide.
 - Before following a new lead, ask “Which requested outcome fails, or which necessary question stays unanswered, if I skip this?” Follow a genuine dependency across files when needed: `python3 scripts/deadline.py widen shared_reader.py --because "duplicates originate in the shared reader"` adds the file, and your final answer names it. A repository rule or a nearby flaw that the user did not ask about is not a dependency. Mention it in the answer and leave it. Drop unrelated cleanup, speculative investigations and future features. Treat a user correction as a change to the affected requirement. Carry forward the other constraints and the original cutoff.
-- When the clock says the acceptance check is due, stop building and verify what works. Give each shell command a timeout that ends before the last-tool-call time. The clock refuses a call that could outlive it. A timeout on the call can leave the command itself running, so put the limit in the command too: `timeout 27 ./check.sh`. Polling alone does not cancel a job.
+- Every call costs a few seconds of round trip. When the work needs most of the limit, make the change and run the whole check in one command, and record the outcome in that same command: `timeout 80 ./check.sh && python3 scripts/deadline.py done --verified "check passed"`.
+- When the clock says the acceptance check is due, stop building and verify what works. Give each shell command a timeout that ends before the last-tool-call time. The clock refuses a call that could outlive it. A timeout on the call can leave the command itself running, so put the limit in the command too: `timeout 27 ./check.sh`. Polling alone does not cancel a job. When time runs out, or you record `incomplete`, the clock ends shell jobs you started since the commitment and left running.
 
 ## Deliver and stop
 

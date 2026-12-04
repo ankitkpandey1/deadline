@@ -325,6 +325,9 @@ def close(state, now, outcome=None):
         "widened": len(state.get("widened", [])),
         "off_scope": len(state.get("off_scope", [])),
     }
+    for key in ("broad", "lines", "expected_lines", "jobs_ended"):
+        if state.get(key):
+            row[key] = state[key]
     if reported and state.get("stopped"):
         row["handoff_s"] = round(now - max(reported, state.get("last_tool", reported)), 1)
     try:
@@ -418,6 +421,8 @@ def in_scope(state, relative):
         pattern = pattern.replace(os.sep, "/")
         pattern = pattern[2:] if pattern.startswith("./") else pattern
         pattern = pattern.rstrip("/")
+        if pattern in ("", "."):  # the project root: everything
+            return True
         if relative == pattern or relative.startswith(pattern + "/") or fnmatch.fnmatch(relative, pattern):
             return True
     return False
@@ -474,6 +479,121 @@ def changed_outside(state):
             continue  # already changed before the commitment and untouched since
         found.append(path)
     return found
+
+
+BROAD_ENTRIES = {"*", "**", "**/*", "*.*", ".", "./", "/"}
+
+
+def breadth(state):
+    """(covered, tracked, broad): how much of the project a declaration allows.
+
+    A declaration is broad when it names everything outright, or when it covers
+    most of a project too large for that to be the smallest defensible set.
+    """
+    listing = git(state.get("root") or state["cwd"], "ls-files", "-z") if state.get("root") else None
+    tracked = [path for path in (listing or "").split("\0") if path]
+    covered = sum(1 for path in tracked if in_scope(state, path))
+    named_all = any(entry.strip() in BROAD_ENTRIES for entry in state.get("files") or [])
+    return covered, len(tracked), named_all or (covered > 20 and covered > 0.5 * len(tracked))
+
+
+def changed_lines(state):
+    """Lines added or removed against the commit the run started from, or None outside git."""
+    root, head = state.get("root"), state.get("head")
+    if not root or not head:
+        return None
+    listing = git(root, "diff", "--numstat", head)
+    if listing is None:
+        return None
+    total = 0
+    for row in listing.splitlines():
+        parts = row.split("\t")
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            total += int(parts[0]) + int(parts[1])
+    for path in (git(root, "ls-files", "-o", "--exclude-standard", "-z") or "").split("\0"):
+        if path and in_scope(state, path) and not RESIDUE.intersection(path.split("/")):
+            try:
+                with open(os.path.join(root, path), "rb") as handle:
+                    total += sum(1 for _ in handle)
+            except OSError:
+                pass
+    return total
+
+
+# ---------------------------------------------------------------- jobs
+
+JOB_MARKER = "/shell-snapshots/"  # how Claude Code launches every shell command it runs
+
+
+def elapsed_seconds(text):
+    """ps etime, [[dd-]hh:]mm:ss, in seconds."""
+    days, _, rest = text.rpartition("-")
+    parts = [int(part) for part in rest.split(":")]
+    while len(parts) < 3:
+        parts.insert(0, 0)
+    return (int(days) if days else 0) * 86400 + parts[0] * 3600 + parts[1] * 60 + parts[2]
+
+
+def process_table():
+    import subprocess
+
+    try:
+        out = subprocess.run(
+            ["ps", "-eo", "pid=,ppid=,pgid=,etime=,args="], capture_output=True, text=True, timeout=5
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    rows = []
+    for line in out.splitlines():
+        parts = line.split(None, 4)
+        if len(parts) == 5:
+            try:
+                rows.append((int(parts[0]), int(parts[1]), int(parts[2]), elapsed_seconds(parts[3]), parts[4]))
+            except ValueError:
+                pass
+    return rows
+
+
+def host_pid(rows, me):
+    """The process that launched this hook: the nearest ancestor that is not
+    part of the hook's own command line (a host may wrap the hook in a shell)."""
+    table = {pid: (ppid, args) for pid, ppid, _, _, args in rows}
+    pid = table.get(me, (None, ""))[0]
+    while pid in table and "deadline.py" in table[pid][1]:
+        pid = table[pid][0]
+    return pid if pid in table else None
+
+
+def end_jobs(state, now, rows=None, host=None):
+    """End shell jobs this session started since the commitment and left running.
+
+    A call's timeout stops the wait, not always the command: the host can keep
+    it as a background job, and its report would wake the agent after the
+    cutoff. Only this host's own shell jobs are touched: direct children of the
+    process that launched this hook, started the way the host starts commands,
+    younger than the commitment. A session this one is nested in, and anything
+    else in the folder, is left alone.
+    """
+    import signal
+
+    rows = process_table() if rows is None else rows
+    host = host or host_pid(rows, os.getpid())
+    if not host:
+        return 0
+    age_limit = now - state.get("committed", state["started"])
+    ended = 0
+    for pid, ppid, pgid, age, args in rows:
+        if ppid != host or pid == os.getpid() or JOB_MARKER not in args or "deadline.py" in args or age > age_limit:
+            continue
+        try:
+            if pgid == pid:
+                os.killpg(pgid, signal.SIGTERM)
+            else:
+                os.kill(pid, signal.SIGTERM)
+            ended += 1
+        except OSError:
+            pass
+    return ended
 
 
 # ---------------------------------------------------------------- wording
@@ -641,6 +761,11 @@ def cmd_start(args):
         close(current, now, "replaced")
     if args.limit is None and args.estimate is None:
         raise SystemExit("deadline: give --limit (the user's time) or --estimate LOW LIKELY HIGH")
+    if args.files is None:
+        raise SystemExit(
+            "deadline: say which files this deliverable may change with --files PATH..., "
+            "or --files with nothing after it for an answer that changes none."
+        )
     if args.estimate and not args.estimate[0] <= args.estimate[1] <= args.estimate[2]:
         raise SystemExit("deadline: --estimate needs LOW <= LIKELY <= HIGH")
     armed = read_note("armed", os.path.realpath(os.getcwd())) or {}
@@ -659,9 +784,11 @@ def cmd_start(args):
         host=armed.get("host", ""),
         files=args.files,
         widened=[],
+        expected_lines=args.lines,
     )
     if args.files is not None:
         state.update(snapshot(os.getcwd()))
+        state["lines_before"] = changed_lines(state)
     state["path"] = str(writable_home() / "active" / f"{state['id']}.json")
     save(state)
     print(f"deadline:id={state['id']}")
@@ -676,15 +803,23 @@ def cmd_start(args):
     elif state["fit"] is not None:
         verdict = "fits" if state["fit"] >= TARGET_FIT else "AT RISK: tell the user now what may not fit"
         print(f"chance the estimate fits this limit: {state['fit']:.0%} ({basis}) - {verdict}.")
+        if state["estimate_s"] and state["estimate_s"] > 0.6 * state["budget_s"]:
+            print(
+                "Tight: every call costs seconds. Do the rest in as few calls as you can, "
+                "and record the outcome in the same command as the check."
+            )
     if state["host"] != "codex" and state["deliver_by"] - now < DEFAULT_SHELL_TIMEOUT_MS / 1000 + 2:
         print(f"Shell calls need an explicit timeout that ends by {clock(state['deliver_by'])}; right now that is {int(state['deliver_by'] - now)} s away.")
-    if args.files is None:
-        print("No files declared, so changes are not held to a scope. Declare them with --files next time.")
-    else:
-        tracked = [path for path in (git(state["root"], "ls-files", "-z") or "").split("\0") if path]
-        covered = sum(1 for path in tracked if in_scope(state, path))
-        share = f" That covers {covered} of {len(tracked)} tracked files." if tracked else ""
-        print(f"files this deliverable may change: {', '.join(args.files) or 'none'}.{share} Other edits are refused.")
+    covered, tracked, broad = breadth(state)
+    share = f" That covers {covered} of {tracked} tracked files." if tracked else ""
+    print(f"files this deliverable may change: {', '.join(args.files) or 'none'}.{share} Other edits are refused.")
+    if broad:
+        state["broad"] = True
+        save(state)
+        print(
+            "BROAD: this declaration allows most of the project, so it holds very little. Tell the user in your "
+            "commitment why the request needs all of it, or `clear` and start again naming the files."
+        )
     print("Now tell the user the deliverable, the acceptance check and this cutoff, then start.")
     return 0
 
@@ -737,6 +872,16 @@ def cmd_done(args):
         f"deadline: recorded {state['outcome']} after {span(now - state['started'])}, {margin}. "
         "Write the final answer now, with the evidence and the elapsed time."
     )
+    lines = changed_lines(state)
+    if lines is not None and state.get("lines_before") is not None:
+        state["lines"] = max(lines - state["lines_before"], 0)
+        save(state)
+        expected = state.get("expected_lines")
+        if expected and state["lines"] > 2 * expected + 10:
+            print(
+                f"The change is {state['lines']} lines against the {expected} expected. "
+                "Say in the answer what the extra lines are for."
+            )
     for entry in state.get("widened", []):
         print(f"Added to the declared files during the run: {entry['path']} ({entry['because']}). Say so in the answer.")
     if stray:
@@ -752,6 +897,13 @@ def cmd_widen(args):
     if state.get("files") is None:
         print("deadline: no files were declared, so there is nothing to widen")
         return 0
+    if not state["files"] and not state.get("user_spoke"):
+        # The agent committed to an answer, not a change. Turning one into the other is the user's call.
+        print(
+            "deadline: not widened. This deliverable was declared to change no files, and only the user can turn it "
+            "into a change. Deliver what you committed to. In the answer, name the file and the change you would make."
+        )
+        return 1
     for path in args.paths:
         relative = relative_to_root(state, path) or path
         state.setdefault("widened", []).append({"path": relative, "because": args.because, "at": time.time()})
@@ -882,13 +1034,25 @@ def cmd_hook(args):
             sys.stdout.write(f"Keep this in the summary verbatim. {commitment(state)}")
         return 0
 
+    closed = phase in ("DELIVER", "EXPIRED", "OVERRUN")
+    if closed and not soft and args.host != "codex" and "jobs_ended" not in state and name != "UserPromptSubmit":
+        state["jobs_ended"] = end_jobs(state, now)  # once, when time runs out
+        save(state)
+    if name == "Stop" and state.get("outcome") == "incomplete" and not soft and args.host != "codex" and "jobs_ended" not in state:
+        state["jobs_ended"] = end_jobs(state, now)  # work that was given up should not report in later
+        save(state)
+
     if name == "Stop":
         if state.get("outcome") or phase in ("DELIVER", "EXPIRED", "OVERRUN"):
             state["stopped"] = True
+            added = [f"{entry['path']} ({entry['because']})" for entry in state.get("widened", [])]
             stray = close(state, now)["stray"]
-            if stray:  # shown to the user: the agent can no longer act on it
-                return reply(name, systemMessage=f"Deadline: changed outside the declared files: {', '.join(stray)}")
-            return 0
+            notes = []  # shown to the user: the agent can no longer act on them
+            if stray:
+                notes.append(f"changed outside the declared files: {', '.join(stray)}")
+            if added:
+                notes.append(f"the agent added to its declared files: {'; '.join(added)}")
+            return reply(name, systemMessage=f"Deadline: {'. Also, '.join(notes)}") if notes else 0
         if event.get("stop_hook_active") or state.get("stop_blocked") or soft:
             return 0  # waiting on the user: the clock keeps running
         state["stop_blocked"] = True
@@ -982,6 +1146,9 @@ def main(argv=None):
     start.add_argument("--verify", type=duration, help="how long one run of the acceptance check takes")
     start.add_argument("--deliverable", default="", help="what the user will receive")
     start.add_argument("--check", default="", help="the decisive acceptance check")
+    start.add_argument(
+        "--lines", type=int, metavar="N", help="roughly how many lines the deliverable should add or remove"
+    )
     start.add_argument(
         "--files", nargs="*", metavar="PATH",
         help="files, folders or globs the deliverable needs changed; give none for a diagnosis",

@@ -22,6 +22,9 @@ sys.path.insert(0, str(ROOT / "src"))
 from deadline_skill import cli  # noqa: E402
 
 
+REAL_TABLE = dl.process_table
+
+
 class Maths(unittest.TestCase):
     def test_pert(self):
         mean, spread = dl.pert(180, 300, 540)
@@ -129,6 +132,7 @@ class Flow(unittest.TestCase):
             mock.patch.object(dl, "homes", lambda: [Path(self.tmp.name)]),
             mock.patch.object(dl.time, "time", lambda: self.now),
             mock.patch.object(dl.os, "getcwd", lambda: "/work/project"),
+            mock.patch.object(dl, "process_table", lambda: []),  # unit tests never signal real jobs
         ):
             patch.start()
             self.addCleanup(patch.stop)
@@ -151,7 +155,7 @@ class Flow(unittest.TestCase):
         return json.loads(out.getvalue()) if out.getvalue().startswith("{") else out.getvalue()
 
     def start(self, *extra):
-        return self.run_cli("start", "--limit", "120s", "--estimate", "30s", "60s", "90s", "--check", "run tests", *extra)
+        return self.run_cli("start", "--limit", "120s", "--estimate", "30s", "60s", "90s", "--check", "run tests", "--files", ".", *extra)
 
     def state(self):
         return dl.active_states()[0]
@@ -169,7 +173,7 @@ class Flow(unittest.TestCase):
         self.assertRegex(text, r"deadline:id=[0-9a-f]{12}")
         self.assertIn("fits", text)
         self.run_cli("clear")
-        _, text = self.run_cli("start", "--limit", "60s", "--estimate", "2m", "4m", "8m")
+        _, text = self.run_cli("start", "--limit", "60s", "--estimate", "2m", "4m", "8m", "--files", ".")
         self.assertIn("AT RISK", text)
 
     def test_agent_cannot_restart_or_extend_alone(self):
@@ -239,7 +243,86 @@ class Flow(unittest.TestCase):
         self.assertNotIn("continue", codex)
         self.assertEqual(codex["hookSpecificOutput"]["permissionDecision"], "deny")
 
+    def test_jobs_are_ended_once_when_time_runs_out_and_never_on_an_early_finish(self):
+        calls = []
+        with mock.patch.object(dl, "end_jobs", lambda state, now: calls.append(now) or 2):
+            self.start()
+            self.hook("PostToolUse", **self.bash())
+            self.assertEqual(calls, [])
+            self.now = self.state()["deliver_by"] + 1
+            self.hook("PostToolUse", **self.bash())
+            self.hook("PreToolUse", **self.bash(timeout=1000))
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(self.state()["jobs_ended"], 2)
+            self.hook("Stop")
+            self.assertEqual(dl.history()[-1]["jobs_ended"], 2)
+            self.now += 5000
+            self.hook("UserPromptSubmit", prompt="next")
+            self.start()
+            self.hook("PostToolUse", **self.bash())
+            self.run_cli("done", "--verified", "ok")
+            self.hook("Stop")
+            self.assertEqual(len(calls), 1)  # a verified result may leave its server running
+            self.assertNotIn("jobs_ended", dl.history()[-1])
+            self.hook("UserPromptSubmit", prompt="next")
+            self.start()
+            self.hook("PostToolUse", **self.bash())
+            self.run_cli("done", "--incomplete", "gap")
+            self.hook("Stop")
+            self.assertEqual(len(calls), 2)
+
+    def test_only_this_sessions_young_shell_jobs_are_ended(self):
+        import subprocess, time as real
+
+        def spawn(script):
+            job = subprocess.Popen(["sh", "-c", script], start_new_session=True)
+            self.addCleanup(lambda: (job.poll() is None and job.kill(), job.wait()))
+            return job
+
+        older = spawn("sleep 30; : /shell-snapshots/older")
+        real.sleep(2.2)
+        ours = spawn("sleep 30; : /shell-snapshots/ours")
+        unrelated = spawn("sleep 30; : some other tool")
+        stranger = subprocess.Popen(  # launched like a job, but by another process, not by this host
+            [sys.executable, "-c", "import subprocess; subprocess.run(['sh', '-c', 'sleep 30; : /shell-' + 'snapshots/stranger'])"],
+            start_new_session=True,
+        )
+        self.addCleanup(lambda: (os.killpg(stranger.pid, 9), stranger.wait()))
+        real.sleep(0.3)
+        now = real.time()
+        rows = REAL_TABLE()
+        ended = dl.end_jobs({"committed": now - 1.5, "started": now - 1.5}, now, rows=rows, host=os.getpid())
+        self.assertEqual(ended, 1)
+        self.assertEqual(ours.wait(timeout=5), -15)
+        real.sleep(0.2)
+        self.assertIsNone(older.poll())
+        self.assertIsNone(unrelated.poll())
+        self.assertIsNone(stranger.poll())
+
+    def test_the_host_is_the_nearest_process_outside_the_hooks_own_command(self):
+        rows = [
+            (1, 0, 1, 9000, "outer claude"),
+            (10, 1, 10, 500, "zsh -c source /x/shell-snapshots/a.sh && run-trials"),
+            (11, 1, 11, 20, "zsh -c source /x/shell-snapshots/b.sh && sleep 500"),  # the outer session's own job
+            (20, 10, 20, 400, "claude -p nested"),
+            (30, 20, 30, 0, "/bin/sh -c python3 -S /p/deadline.py hook Stop --host claude"),
+            (31, 30, 30, 0, "python3 -S /p/deadline.py hook Stop --host claude"),
+            (40, 20, 40, 15, "zsh -c source /x/shell-snapshots/c.sh && sleep 300"),
+        ]
+        self.assertEqual(dl.host_pid(rows, 31), 20)
+        self.assertEqual(dl.host_pid(rows, 30), 20)  # a host that runs the hook without a shell
+        self.assertIsNone(dl.host_pid(rows, 999))
+        ended = []
+        with mock.patch.object(dl.os, "killpg", lambda pid, sig: ended.append(pid)), mock.patch.object(dl.os, "getpid", lambda: 31):
+            self.assertEqual(dl.end_jobs({"committed": 0, "started": 0}, 60, rows=rows), 1)
+        self.assertEqual(ended, [40])  # never the session this one is nested in
+
     def test_soft_mode_only_reports(self):
+        calls = []
+        soft_patch = mock.patch.object(dl, "end_jobs", lambda state, now: calls.append(now) or 0)
+        soft_patch.start()
+        self.addCleanup(soft_patch.stop)
+        self.addCleanup(lambda: self.assertEqual(calls, []))
         self.start("--enforce", "soft")
         self.hook("PostToolUse", **self.bash())
         self.now += 119
@@ -266,7 +349,7 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.hook("PreToolUse", tool_name="Read", tool_input={"file_path": "a"}), "")
         self.assertEqual(self.hook("PreToolUse", host="codex", **self.bash(timeout=None)), "")
         self.run_cli("clear")
-        self.run_cli("start", "--limit", "30m")
+        self.run_cli("start", "--limit", "30m", "--files", ".")
         self.assertEqual(self.hook("PreToolUse", **self.bash(timeout=None)), "")
 
     def test_user_limit_runs_from_the_users_message(self):
@@ -351,7 +434,7 @@ class Flow(unittest.TestCase):
         self.assertIn("Deadline commitment in force", text)
 
     def test_commitment_is_restated_on_a_timer(self):
-        self.run_cli("start", "--limit", "1h", "--deliverable", "fixed receipts")
+        self.run_cli("start", "--limit", "1h", "--deliverable", "fixed receipts", "--files", ".")
         self.assertNotIn("Deliverable", self.hook("PostToolUse", **self.bash())["hookSpecificOutput"]["additionalContext"])
         self.now += 601
         self.assertIn("Deliverable: fixed receipts", self.hook("PostToolUse", **self.bash())["hookSpecificOutput"]["additionalContext"])
@@ -398,6 +481,7 @@ class Scope(unittest.TestCase):
             mock.patch.dict(os.environ, {"DEADLINE_HOME": str(self.home)}),
             mock.patch.object(dl.time, "time", lambda: self.now),
             mock.patch.object(dl.os, "getcwd", lambda: str(self.repo)),
+            mock.patch.object(dl, "process_table", lambda: []),  # unit tests never signal real jobs
         ):
             patch.start()
             self.addCleanup(patch.stop)
@@ -451,11 +535,38 @@ class Scope(unittest.TestCase):
         self.assertIn("may change: none", text)
         self.assertIn("changing no files", self.hook("Edit", file_path="pricing.py")["permissionDecisionReason"])
 
-    def test_without_a_declaration_nothing_is_held(self):
-        self.run_cli("start", "--limit", "30m")
+    def test_a_diagnosis_cannot_widen_itself_into_a_fix(self):
+        self.start()
+        code, text = self.run_cli("widen", "pricing.py", "--because", "the bug is here")
+        self.assertEqual(code, 1)
+        self.assertIn("only the user can turn it into a change", text)
+        self.assertIn("deny", json.dumps(self.hook("Edit", file_path="pricing.py")))
+        (self.repo / "pricing.py").write_text("fixed with sed anyway\n")
+        code, text = self.run_cli("done", "--verified", "found it")
+        self.assertEqual(code, 1)  # the audit still sees what no hook saw
+        self.assertIn("outside the declared files: pricing.py", text)
+        self.stop(hook_event_name="UserPromptSubmit", prompt="yes, fix it too")
+        code, _ = self.run_cli("widen", "pricing.py", "--because", "the user asked for the fix")
+        self.assertEqual(code, 0)
+        self.assertIsNone(self.hook("Edit", file_path="pricing.py"))
+
+    def test_the_user_is_told_what_the_agent_added(self):
+        self.start("pricing.py")
+        self.hook("Edit", file_path="pricing.py")
+        self.run_cli("widen", "formatting.py", "--because", "shared rounding")
+        self.run_cli("done", "--verified", "ok")
+        self.assertEqual(
+            self.stop(), {"systemMessage": "Deadline: the agent added to its declared files: formatting.py (shared rounding)"}
+        )
+
+    def test_a_commitment_has_to_declare_its_files(self):
+        code, _ = self.run_cli("start", "--limit", "30m")
+        self.assertIn("--files", str(code))
+        self.assertEqual(dl.active_states(), [])
+        _, text = self.start(".")
+        self.assertIn("covers 3 of 3 tracked files", text)
+        self.assertIn("BROAD", text)
         self.assertIsNone(self.hook("Edit", file_path="formatting.py"))
-        (self.repo / "formatting.py").write_text("changed\n")
-        self.assertEqual(self.run_cli("done", "--verified", "ok")[0], 0)
 
     def test_soft_mode_reports_but_does_not_refuse(self):
         self.run_cli("start", "--limit", "30m", "--files", "pricing.py", "--enforce", "soft")
@@ -482,7 +593,7 @@ class Scope(unittest.TestCase):
         payload = dict({"session_id": "S1", "cwd": str(self.repo), "hook_event_name": "Stop"}, **fields)
         out = io.StringIO()
         with mock.patch.object(sys, "stdin", io.StringIO(json.dumps(payload))), redirect_stdout(out):
-            dl.main(["hook", "Stop", "--host", "claude"])
+            dl.main(["hook", payload["hook_event_name"], "--host", "claude"])
         return json.loads(out.getvalue()) if out.getvalue() else None
 
     def test_stopping_without_done_is_still_audited(self):
@@ -498,6 +609,36 @@ class Scope(unittest.TestCase):
         self.assertEqual(told, {"systemMessage": "Deadline: changed outside the declared files: formatting.py"})
         row = dl.history()[-1]
         self.assertEqual((row["outcome"], row["off_scope"]), ("unreported", 1))
+
+    def test_a_declaration_of_everything_is_flagged(self):
+        _, text = self.start("pricing.py")
+        self.assertNotIn("BROAD", text)
+        self.run_cli("clear")
+        _, text = self.start("*")
+        self.assertIn("BROAD: this declaration allows most of the project", text)
+        self.run_cli("done", "--incomplete", "x")
+        self.stop()
+        self.assertTrue(dl.history()[-1]["broad"])
+        many = dict(root=str(self.repo), cwd=str(self.repo), files=["src"])
+        with mock.patch.object(dl, "git", lambda root, *a: "\0".join([f"src/m{i}.py" for i in range(30)] + ["README.md"])):
+            self.assertEqual(dl.breadth(many), (30, 31, True))
+            self.assertEqual(dl.breadth(dict(many, files=["src/m1.py", "README.md"])), (2, 31, False))
+
+    def test_a_change_far_larger_than_expected_is_named(self):
+        (self.repo / ".claude/skills/deadline").mkdir(parents=True)  # untracked before the run: not the run's lines
+        (self.repo / ".claude/skills/deadline/SKILL.md").write_text("skill\n" * 9)
+        (self.repo / "__pycache__").mkdir()
+        (self.repo / "__pycache__/x.pyc").write_text("cache\n")
+        code, _ = self.run_cli("start", "--limit", "30m", "--files", "pricing.py", "new.py", "--lines", "2")
+        self.assertEqual(code, 0)
+        (self.repo / "pricing.py").write_text("x\n" * 40)
+        (self.repo / "new.py").write_text("y\n" * 3)
+        (self.repo / "__pycache__/y.pyc").write_text("cache\n" * 50)
+        _, text = self.run_cli("done", "--verified", "ok")
+        self.assertIn("The change is 44 lines against the 2 expected.", text)
+        self.stop()
+        row = dl.history()[-1]
+        self.assertEqual((row["lines"], row["expected_lines"]), (44, 2))
 
     def test_audit_refuses_once_and_never_blocks_incomplete(self):
         self.start("pricing.py")
@@ -564,23 +705,50 @@ class Installer(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             cli.main([*argv, "--scope", "project", "--project", str(self.project)])
 
-    def test_claude_skill_declares_its_hooks(self):
+    def test_claude_hooks_go_in_settings_so_subagents_are_held_too(self):
+        settings = self.project / ".claude/settings.local.json"
+        settings.parent.mkdir()
+        theirs = {"permissions": {"allow": ["Bash(ls *)"]}, "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}}
+        settings.write_text(json.dumps(theirs))
         self.run_cli("install", "claude")
         skill = self.project / ".claude/skills/deadline"
         text = (skill / "SKILL.md").read_text()
         head = text.split("\n---\n")[0]
         script = skill / "scripts/deadline.py"
-        for event in cli.EVENTS:
-            self.assertIn(f"  {event}:", head)
+        self.assertNotIn("hooks:", head)
         self.assertIn(f"allowed-tools: Bash(python3 {script} *)", head)
-        self.assertIn(f"python3 -S {script} hook Stop --host claude", head)
         self.assertIn(f"python3 {script} start --limit", text)
         self.assertNotIn("python3 scripts/deadline.py", text)
+        merged = json.loads(settings.read_text())
+        self.assertEqual(merged["permissions"], theirs["permissions"])
+        self.assertEqual(set(merged["hooks"]), set(cli.EVENTS))
+        self.assertEqual(merged["hooks"]["Stop"][0], theirs["hooks"]["Stop"][0])
+        self.assertEqual(merged["hooks"]["Stop"][1]["hooks"][0]["command"], f"python3 -S {script} hook Stop --host claude")
+        self.assertEqual(merged["hooks"]["PreToolUse"][0]["matcher"], "*")
         with self.assertRaises(SystemExit):
             self.run_cli("install", "claude")
         self.run_cli("install", "claude", "--force")
+        self.assertEqual(len(json.loads(settings.read_text())["hooks"]["Stop"]), 2)
         self.run_cli("uninstall", "claude")
         self.assertFalse(skill.exists())
+        self.assertEqual(json.loads(settings.read_text()), theirs)
+
+    def test_user_scope_uses_the_users_settings(self):
+        home = self.project / "home"
+        home.mkdir()
+        with mock.patch.object(Path, "home", return_value=home), redirect_stdout(io.StringIO()):
+            cli.main(["install", "claude"])
+        self.assertIn("PreToolUse", json.loads((home / ".claude/settings.json").read_text())["hooks"])
+        self.assertTrue((home / ".claude/skills/deadline/SKILL.md").is_file())
+
+    def test_settings_that_cannot_be_read_are_left_alone(self):
+        settings = self.project / ".claude/settings.local.json"
+        settings.parent.mkdir()
+        settings.write_text("{ not json")
+        with self.assertRaises(SystemExit):
+            self.run_cli("install", "claude")
+        self.assertEqual(settings.read_text(), "{ not json")
+        self.assertFalse((self.project / ".claude/skills/deadline").exists())
 
     def test_codex_hooks_merge_and_unmerge(self):
         hooks = self.project / ".codex/hooks.json"
@@ -593,6 +761,7 @@ class Installer(unittest.TestCase):
         self.assertEqual(len(merged["PreToolUse"]), 2)
         self.assertEqual(merged["PreToolUse"][0], theirs["hooks"]["PreToolUse"][0])
         self.assertIn("hook Stop --host codex", merged["Stop"][0]["hooks"][0]["command"])
+        self.assertNotIn("PostToolUseFailure", merged)  # not a Codex event
         self.assertNotIn("hooks:", (self.project / ".agents/skills/deadline/SKILL.md").read_text().split("\n---\n")[0])
         self.run_cli("uninstall", "codex")
         self.assertEqual(json.loads(hooks.read_text()), theirs)
